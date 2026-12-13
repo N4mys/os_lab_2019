@@ -40,24 +40,21 @@ int main(int argc, char **argv) {
         switch (option_index) {
           case 0:
             seed = atoi(optarg);
-            // your code here
-            // error handling
+            if (seed <= 0) { printf("seed must be > 0\n"); return 1; }
             break;
           case 1:
             array_size = atoi(optarg);
-            // your code here
-            // error handling
+            if (array_size <= 0) { printf("array_size must be > 0\n"); return 1; }
             break;
           case 2:
             pnum = atoi(optarg);
-            // your code here
-            // error handling
+            if (pnum <= 0) { printf("pnum must be > 0\n"); return 1; }
             break;
           case 3:
             with_files = true;
             break;
 
-          defalut:
+          default:
             printf("Index %d is out of options\n", option_index);
         }
         break;
@@ -84,6 +81,19 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  // Массив для дескрипторов pipe'ов (по 2 на каждый процесс)
+  int pipes[pnum][2];
+
+  // Если используем pipe, создаем их ДО fork
+  if (!with_files) {
+      for (int i = 0; i < pnum; i++) {
+          if (pipe(pipes[i]) == -1) {
+              perror("pipe");
+              return 1;
+          }
+      }
+  }
+
   int *array = malloc(sizeof(int) * array_size);
   GenerateArray(array, array_size, seed);
   int active_child_processes = 0;
@@ -91,22 +101,41 @@ int main(int argc, char **argv) {
   struct timeval start_time;
   gettimeofday(&start_time, NULL);
 
+  // Размер куска для каждого процесса
+  int chunk_size = array_size / pnum;
+
   for (int i = 0; i < pnum; i++) {
     pid_t child_pid = fork();
     if (child_pid >= 0) {
       // successful fork
       active_child_processes += 1;
       if (child_pid == 0) {
-        // child process
+        // ===== ДОЧЕРНИЙ ПРОЦЕСС =====
+        
+        // Определяем границы для этого процесса
+        int begin = i * chunk_size;
+        int end = (i == pnum - 1) ? array_size : (i + 1) * chunk_size;
 
-        // parallel somehow
+        // Ищем локальные min и max
+        struct MinMax local_min_max = GetMinMax(array, begin, end);
 
         if (with_files) {
-          // use files here
+          // Записываем результат в файл
+          char filename[32];
+          sprintf(filename, "tmp_%d.txt", i);
+          FILE *f = fopen(filename, "w");
+          if (f) {
+              fprintf(f, "%d %d", local_min_max.min, local_min_max.max);
+              fclose(f);
+          }
         } else {
-          // use pipe here
+          // Записываем результат в pipe
+          close(pipes[i][0]); // Закрываем конец для чтения
+          write(pipes[i][1], &local_min_max.min, sizeof(int));
+          write(pipes[i][1], &local_min_max.max, sizeof(int));
+          close(pipes[i][1]); // Закрываем конец для записи
         }
-        return 0;
+        return 0; // Ребенок завершается
       }
 
     } else {
@@ -115,9 +144,17 @@ int main(int argc, char **argv) {
     }
   }
 
-  while (active_child_processes > 0) {
-    // your code here
+  // ===== РОДИТЕЛЬСКИЙ ПРОЦЕСС =====
+  
+  // Закрываем ненужные концы pipe'ов у родителя
+  if (!with_files) {
+      for (int i = 0; i < pnum; i++) {
+          close(pipes[i][1]); // Родитель не пишет
+      }
+  }
 
+  while (active_child_processes > 0) {
+    wait(NULL);
     active_child_processes -= 1;
   }
 
@@ -130,9 +167,20 @@ int main(int argc, char **argv) {
     int max = INT_MIN;
 
     if (with_files) {
-      // read from files
+      // Читаем из файла
+      char filename[32];
+      sprintf(filename, "tmp_%d.txt", i);
+      FILE *f = fopen(filename, "r");
+      if (f) {
+          fscanf(f, "%d %d", &min, &max);
+          fclose(f);
+          remove(filename); // Удаляем временный файл
+      }
     } else {
-      // read from pipes
+      // Читаем из pipe
+      read(pipes[i][0], &min, sizeof(int));
+      read(pipes[i][0], &max, sizeof(int));
+      close(pipes[i][0]);
     }
 
     if (min < min_max.min) min_max.min = min;
